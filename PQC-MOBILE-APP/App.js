@@ -3,11 +3,91 @@ import {
   ScrollView, View, Text, StyleSheet,
   TouchableOpacity, Image, ActivityIndicator,
   SafeAreaView, StatusBar, Animated, Easing,
+  Modal, Dimensions, TouchableWithoutFeedback,
 } from 'react-native'
 import * as ImagePicker from 'expo-image-picker'
 
+// ── Zoom Modal (pinch-to-zoom fullscreen) ─────────────────────────────────────
+const { width: SW, height: SH } = Dimensions.get('window')
+
+function ZoomModal({ uri, b64, visible, onClose }) {
+  const src = uri ? { uri } : { uri: `data:image/png;base64,${b64}` }
+  const scale     = useRef(new Animated.Value(1)).current
+  const scaleVal  = useRef(1)
+  const startDist = useRef(null)
+  const startScale = useRef(1)
+
+  const getDistance = (touches) => {
+    const dx = touches[0].pageX - touches[1].pageX
+    const dy = touches[0].pageY - touches[1].pageY
+    return Math.sqrt(dx * dx + dy * dy)
+  }
+
+  const handleTouchStart = (e) => {
+    if (e.nativeEvent.touches.length === 2) {
+      startDist.current  = getDistance(e.nativeEvent.touches)
+      startScale.current = scaleVal.current
+    }
+  }
+
+  const handleTouchMove = (e) => {
+    if (e.nativeEvent.touches.length === 2 && startDist.current) {
+      const dist     = getDistance(e.nativeEvent.touches)
+      const newScale = Math.max(1, Math.min(5, startScale.current * (dist / startDist.current)))
+      scaleVal.current = newScale
+      scale.setValue(newScale)
+    }
+  }
+
+  const handleTouchEnd = () => {
+    startDist.current = null
+    if (scaleVal.current < 1.1) {
+      scaleVal.current = 1
+      Animated.spring(scale, { toValue: 1, useNativeDriver: true }).start()
+    }
+  }
+
+  const handleClose = () => {
+    scale.setValue(1)
+    scaleVal.current = 1
+    startDist.current = null
+    onClose()
+  }
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={handleClose}>
+      <View style={zm.backdrop}>
+        <View
+          style={zm.imgWrap}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+        >
+          <Animated.Image
+            source={src}
+            style={[zm.img, { transform: [{ scale }] }]}
+            resizeMode="contain"
+          />
+        </View>
+        <TouchableOpacity style={zm.closeBtn} onPress={handleClose}>
+          <Text style={zm.closeTxt}>✕  Close</Text>
+        </TouchableOpacity>
+        <Text style={zm.hint}>Pinch to zoom · Tap Close to go back</Text>
+      </View>
+    </Modal>
+  )
+}
+const zm = StyleSheet.create({
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', alignItems: 'center', justifyContent: 'center' },
+  imgWrap:  { width: SW, height: SH * 0.75 },
+  img:      { width: '100%', height: '100%' },
+  closeBtn: { marginTop: 20, backgroundColor: 'rgba(255,255,255,0.15)', borderRadius: 999, paddingHorizontal: 24, paddingVertical: 10 },
+  closeTxt: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  hint:     { color: 'rgba(255,255,255,0.4)', fontSize: 11, marginTop: 10 },
+})
+
 // ── Server config ─────────────────────────────────────────────────────────────
-const SERVER_IP   = '10.129.23.244'
+const SERVER_IP   = '172.27.229.192'
 const SERVER_PORT = '5000'
 const API_BASE    = `http://${SERVER_IP}:${SERVER_PORT}`
 const DEMO_MODE   = false
@@ -34,6 +114,7 @@ const C = {
 // ── Animated upload slot with pulse ──────────────────────────────────────────
 function ImageSlot({ uri, onPick, onClear }) {
   const pulse = useRef(new Animated.Value(1)).current
+  const [zoomOpen, setZoomOpen] = useState(false)
   useEffect(() => {
     if (uri) return
     const loop = Animated.loop(
@@ -67,13 +148,16 @@ function ImageSlot({ uri, onPick, onClear }) {
   }
   return (
     <Animated.View style={[s.previewBox, { opacity: fadeIn }]}>
-      <Image source={{ uri }} style={s.previewImg} resizeMode="cover" />
-      <View style={s.previewOverlay}>
-        <View style={s.previewBadge}><Text style={s.previewBadgeTxt}>✓ LOADED</Text></View>
-      </View>
+      <TouchableOpacity onPress={() => setZoomOpen(true)} activeOpacity={0.85}>
+        <Image source={{ uri }} style={s.previewImg} resizeMode="cover" />
+        <View style={s.previewOverlay}>
+          <View style={s.previewBadge}><Text style={s.previewBadgeTxt}>✓ LOADED — tap to zoom</Text></View>
+        </View>
+      </TouchableOpacity>
       <TouchableOpacity style={s.clearBtn} onPress={onClear}>
         <Text style={s.clearBtnTxt}>✕</Text>
       </TouchableOpacity>
+      <ZoomModal uri={uri} visible={zoomOpen} onClose={() => setZoomOpen(false)} />
     </Animated.View>
   )
 }
@@ -122,19 +206,24 @@ function ScanningAnimation() {
   )
 }
 
-// ── Output image with fade-in ─────────────────────────────────────────────────
+// ── Output image with fade-in + tap to zoom ───────────────────────────────────
 function ResultImage({ b64 }) {
   const fadeIn = useRef(new Animated.Value(0)).current
+  const [open, setOpen] = useState(false)
   useEffect(() => {
     Animated.timing(fadeIn, { toValue: 1, duration: 500, useNativeDriver: true }).start()
   }, [b64])
   return (
     <Animated.View style={{ opacity: fadeIn, width: '100%' }}>
-      <Image
-        source={{ uri: `data:image/png;base64,${b64}` }}
-        style={s.resultImg}
-        resizeMode="contain"
-      />
+      <TouchableOpacity onPress={() => setOpen(true)} activeOpacity={0.85}>
+        <Image
+          source={{ uri: `data:image/png;base64,${b64}` }}
+          style={s.resultImg}
+          resizeMode="contain"
+        />
+        <View style={s.zoomBadge}><Text style={s.zoomBadgeTxt}>🔍 Tap to zoom</Text></View>
+      </TouchableOpacity>
+      <ZoomModal b64={b64} visible={open} onClose={() => setOpen(false)} />
     </Animated.View>
   )
 }
@@ -325,7 +414,17 @@ export default function App() {
 
   return (
     <SafeAreaView style={s.safe}>
-      <StatusBar barStyle="light-content" backgroundColor={C.navy} />
+      <StatusBar barStyle="light-content" backgroundColor="#000000" />
+
+      {/* SVCE Banner — full width, auto height */}
+      <View style={s.svceBanner}>
+        <Image
+          source={require('./assets/svce-banner.png')}
+          style={s.svceBannerImg}
+          resizeMode="contain"
+        />
+      </View>
+
       <View style={s.nav}>
         <View style={s.navLeft}>
           <View style={s.navIcon}><Text style={s.navIconTxt}>PQC</Text></View>
@@ -454,6 +553,8 @@ export default function App() {
 
 const s = StyleSheet.create({
   safe:          { flex: 1, backgroundColor: C.navy },
+  svceBanner:    { width: '100%', backgroundColor: '#000000' },
+  svceBannerImg: { width: '100%', height: undefined, aspectRatio: 1024 / 200 },
   content:       { padding: 16, paddingBottom: 32 },
   nav:           { backgroundColor: C.navy, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12 },
   navLeft:       { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -538,4 +639,6 @@ const s = StyleSheet.create({
   waitTxt:       { color: C.muted, fontSize: 9 },
   footer:        { backgroundColor: C.navy, paddingVertical: 10, alignItems: 'center' },
   footerTxt:     { color: C.muted, fontSize: 10, letterSpacing: 1 },
+  zoomBadge:     { position: 'absolute', bottom: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
+  zoomBadgeTxt:  { color: '#fff', fontSize: 10 },
 })
